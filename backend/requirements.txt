@@ -1,0 +1,13 @@
+flask
+flask-cors
+pandas
+openpyxl
+numpy
+azure-storage-blob
+azure-ai-inference
+sentence-transformers
+faiss-cpu
+PyPDF2
+python-docx
+streamlit
+python-dotenv
