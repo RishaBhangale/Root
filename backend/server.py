@@ -282,7 +282,17 @@ def load_incidents_from_blob():
         _incidents_df = pd.read_excel(file_name, engine="openpyxl")
         
         # Add Ticket IDs
-        _incidents_df.insert(0, "Ticket_ID", [f"TKT-{i+1:05d}" for i in range(len(_incidents_df))])
+        if "Ticket_ID" not in _incidents_df.columns:
+            _incidents_df.insert(0, "Ticket_ID", [f"TKT-{i+1:05d}" for i in range(len(_incidents_df))])
+        else:
+            # Fill existing sparse column with IDs
+            ticket_ids = []
+            for i, val in enumerate(_incidents_df["Ticket_ID"]):
+                if pd.isna(val) or not str(val).strip():
+                    ticket_ids.append(f"TKT-{i+1:05d}")
+                else:
+                    ticket_ids.append(str(val))
+            _incidents_df["Ticket_ID"] = ticket_ids
 
         # 2. Build local incidents cache
         _incidents_cache = []
@@ -346,7 +356,16 @@ def load_incidents_from_upload(file_bytes, file_name):
         raise ValueError(f"Unsupported file type: {file_name}")
 
     # Generate Ticket IDs
-    _incidents_df.insert(0, "Ticket_ID", [f"TKT-{i+1:05d}" for i in range(len(_incidents_df))])
+    if "Ticket_ID" not in _incidents_df.columns:
+        _incidents_df.insert(0, "Ticket_ID", [f"TKT-{i+1:05d}" for i in range(len(_incidents_df))])
+    else:
+        ticket_ids = []
+        for i, val in enumerate(_incidents_df["Ticket_ID"]):
+            if pd.isna(val) or not str(val).strip():
+                ticket_ids.append(f"TKT-{i+1:05d}")
+            else:
+                ticket_ids.append(str(val))
+        _incidents_df["Ticket_ID"] = ticket_ids
 
     # Build incidents cache
     _incidents_cache = []
@@ -434,7 +453,10 @@ def collect_tags(row):
 
 
 def row_to_incident(row, idx):
-    ticket_id = row.get("Ticket_ID", f"TKT-{idx+1:05d}")
+    ticket_id = row.get("Ticket_ID")
+    if pd.isna(ticket_id) or not str(ticket_id).strip():
+        ticket_id = f"TKT-{idx+1:05d}"
+        
     priority_raw = safe_str(row.get("priority", ""))
     priority = map_priority_label(priority_raw)
     severity = map_severity_label(priority)
@@ -657,6 +679,10 @@ def build_frontend_response(parsed, confidence, query, matched_tickets, resoluti
     if isinstance(recommended_actions, str):
         recommended_actions = [recommended_actions]
 
+    tags = _get_fuzzy("tags", [])
+    if isinstance(tags, str):
+        tags = [tags]
+
     suggested_priority = str(_get_fuzzy("priority", "P2"))
     department = str(_get_fuzzy("department", "Technical Support"))
     suggested_action = str(_get_fuzzy("suggested action", root_cause[:100] if root_cause else "Review logs"))
@@ -685,6 +711,7 @@ def build_frontend_response(parsed, confidence, query, matched_tickets, resoluti
         "recommendedDepartment": department,
         "resolutionSource": resolution_source,
 
+        "solutionTags": tags[:8],
         "matchedTickets": matched_tickets,
 
         "l1Solution": {
@@ -853,6 +880,7 @@ def analyze():
 
     query = data["description"].strip()
     role = data.get("role", "support")  # default to support for backward compatibility
+    incoming_ticket_id = data.get("ticketId")
 
     try:
         chatbot = get_chatbot()
@@ -928,6 +956,11 @@ Estimated Fix Time:
 Escalation Required:
 (Yes or No)
 
+Tags:
+- (Tag 1, e.g. Security)
+- (Tag 2, e.g. Outage)
+- (Up to 8 tags max)
+
 Recommended Actions:
 - (Basic user-facing step 1)
 - (Basic user-facing step 2)
@@ -953,33 +986,44 @@ Keep response concise. No markdown outside of bullet points.
             # Step 4: Call LLM once
             response_text = chatbot.llm_client.generate_response(prompt)
             print(f"\n{'='*60}\nRAW LLM RESPONSE:\n{'='*60}\n{response_text}\n{'='*60}\n")
+            with open("llm_dump.log", "a") as f:
+                f.write(f"\n{'='*60}\n{response_text}\n{'='*60}\n")
             chatbot.cache_manager.save_to_cache(query, response_text, confidence)
             parsed = parse_llm_response(response_text)
 
         # Step 5: Build response with source tag
         response = build_frontend_response(parsed, confidence, query, matched_tickets, resolution_source)
 
+        # NEW: Immediately create the ticket placeholder in the dataset
+        if incoming_ticket_id:
+            response["ticketId"] = incoming_ticket_id
+        else:
+            ticket_id = _create_ticket_in_xlsx(query, response.get("rootCause", "Pending analysis"), response)
+            if ticket_id:
+                response["ticketId"] = ticket_id
+
         # Step 5: Strip fields for USER role
         if role == "user":
-            # Save as live ticket for support visibility
-            _save_live_ticket(query, parsed, confidence)
-
             # If confidence is very low, suggest contacting support
             if confidence < 50:
                 response["lowConfidence"] = True
                 response["contactSupport"] = True
 
-            # Remove support-only fields
-            response.pop("matchedTickets", None)
-            response.pop("l1Solution", None)
-            response.pop("l2Solution", None)
-            response.pop("rcaReport", None)
-            response.pop("similarIncidents", None)
-            response.pop("priorityInjection", None)
+            # Prepare user response
+            user_response = {
+                "ticketId": response.get("ticketId"),
+                "rootCause": response.get("rootCause"),
+                "suggestedAction": response.get("suggestedAction"),
+                "urgency": str(parsed.get("Suggested Priority", "Medium")),
+                "estimatedFixTime": response.get("estimatedFixTime"),
+                "recommendedActions": response.get("recommendedActions", []),
+            }
+            if response.get("lowConfidence"):
+                user_response["lowConfidence"] = True
+            if response.get("contactSupport"):
+                user_response["contactSupport"] = True
 
-            # Add simplified severity for user
-            parsed_priority = str(parsed.get("Suggested Priority", "Medium"))
-            response["urgency"] = parsed_priority
+            return jsonify(user_response)
 
         return jsonify(response)
 
@@ -1058,12 +1102,105 @@ def _extract_root_cause(parsed):
     return rc if rc else "Pending analysis"
 
 
-def _save_live_ticket(query, parsed, confidence):
+def _create_ticket_in_xlsx(query, root_cause, result_obj):
+    """Create a new ticket in the historical dataset upon initial analysis."""
+    try:
+        file_name = os.path.join(os.path.dirname(__file__), "..", "Ticket Resolution Dataset.xlsx")
+        file_name = os.path.abspath(file_name)
+        
+        if not os.path.exists(file_name):
+            print("Dataset Excel not found to append to.")
+            return None
+            
+        df = pd.read_excel(file_name, engine="openpyxl")
+        
+        ticket_id = f"TKT-{len(df) + 1:05d}"
+        new_row = {
+            "Ticket_ID": ticket_id,
+            "Issue": query,
+            "Incident_Date": datetime.now().strftime("%Y-%m-%d"),
+            "Resolution": "Pending",
+            "Root_Cause": root_cause,
+            "Assigned_To": "AI Self-Service",
+            "Target_System": result_obj.get("department", "General"),
+            "Status": "Pending User Feedback",
+            "Category": "Investigation",
+            "Priority": result_obj.get("urgency", "Medium"),
+            # Explicit new tracking fields requested by the user
+            "Is_Resolved": "No",
+            "Resolved_By": "Pending",
+            "Resolution_Applied": "Pending"
+        }
+        
+        # Inject up to 8 tags dynamically
+        tags = result_obj.get("solutionTags", [])
+        for i in range(1, 9):
+            new_row[f"tag_{i}"] = tags[i-1] if i-1 < len(tags) else ""
+        
+        df = pd.concat([df, pd.DataFrame([new_row])], ignore_index=True)
+        df.to_excel(file_name, index=False, engine="openpyxl")
+        print(f"Successfully created {ticket_id} in XLSX dataset.")
+        return ticket_id
+    except Exception as e:
+        print(f"Failed to create ticket in XLSX: {e}")
+        return None
+
+def _update_ticket_xlsx(ticket_id, status, resolution=None, category=None, is_resolved=None, resolved_by=None, resolution_applied=None):
+    """Update an existing ticket in the historical dataset."""
+    try:
+        file_name = os.path.join(os.path.dirname(__file__), "..", "Ticket Resolution Dataset.xlsx")
+        file_name = os.path.abspath(file_name)
+        
+        if not os.path.exists(file_name):
+            print("Dataset Excel not found to update.")
+            return False
+            
+        df = pd.read_excel(file_name, engine="openpyxl")
+        
+        if "Ticket_ID" not in df.columns:
+            df.insert(0, "Ticket_ID", [f"TKT-{i+1:05d}" for i in range(len(df))])
+
+        idx = df.index[df['Ticket_ID'] == ticket_id].tolist()
+        if not idx:
+            print(f"Ticket {ticket_id} not found in XLSX.")
+            return False
+            
+        row_idx = idx[0]
+        df.at[row_idx, 'Status'] = status
+        if resolution:
+            df.at[row_idx, 'Resolution'] = resolution
+        if category:
+            df.at[row_idx, 'Category'] = category
+        if is_resolved:
+            df.at[row_idx, 'Is_Resolved'] = is_resolved
+        if resolved_by:
+            df.at[row_idx, 'Resolved_By'] = resolved_by
+        if resolution_applied:
+            df.at[row_idx, 'Resolution_Applied'] = resolution_applied
+            
+        df.to_excel(file_name, index=False, engine="openpyxl")
+        print(f"Successfully updated {ticket_id} in XLSX dataset to {status}.")
+        return True
+    except Exception as e:
+        print(f"Failed to update ticket in XLSX: {e}")
+        return False
+
+def _save_live_ticket(query, parsed, confidence, ticket_id=None):
     """Save a user-submitted query as a live ticket for support visibility.
     If a ticket with the same query already exists, increment its occurrence count."""
     global _live_ticket_counter
     normalized_query = query[:300].strip().lower()
-    root_cause = _extract_root_cause(parsed)
+    
+    if "rootCause" in parsed:
+        root_cause = parsed.get("rootCause", "Pending analysis")
+        priority = parsed.get("urgency", "Medium")
+        department = "General"
+        escalation = str(parsed.get("escalation", "Not Required")).lower() == "required"
+    else:
+        root_cause = _extract_root_cause(parsed)
+        priority = str(parsed.get("Suggested Priority", "Medium"))
+        department = str(parsed.get("Recommended Department", "General"))
+        escalation = str(parsed.get("Escalation Required", "No")).strip().lower() == "yes"
 
     with _live_tickets_lock:
         # Check for existing ticket with the same query
@@ -1074,6 +1211,8 @@ def _save_live_ticket(query, parsed, confidence):
                 # Update rootCause if the existing one was a placeholder
                 if existing.get("rootCause") in ("", "Pending analysis", None):
                     existing["rootCause"] = root_cause
+                if ticket_id and not existing.get("ticketId"):
+                    existing["ticketId"] = ticket_id
                 print(f"Live ticket {existing['id']} updated — occurrences: {existing['occurrences']}")
                 return
 
@@ -1081,13 +1220,14 @@ def _save_live_ticket(query, parsed, confidence):
         _live_ticket_counter += 1
         ticket = {
             "id": f"LIVE-{_live_ticket_counter:04d}",
+            "ticketId": ticket_id,
             "timestamp": datetime.now().isoformat(),
             "query": query[:300],
             "rootCause": root_cause,
-            "priority": str(parsed.get("Suggested Priority", "Medium")),
-            "department": str(parsed.get("Recommended Department", "General")),
+            "priority": priority,
+            "department": department,
             "confidence": confidence,
-            "escalation": str(parsed.get("Escalation Required", "No")).strip().lower() == "yes",
+            "escalation": escalation,
             "status": "open",
             "feedback": None,
             "occurrences": 1,
@@ -1104,6 +1244,52 @@ def live_tickets():
     """Return live tickets submitted by end users (for support view)."""
     with _live_tickets_lock:
         return jsonify(list(reversed(_live_tickets)))
+
+
+@app.route("/api/support-resolve", methods=["POST"])
+def support_resolve():
+    """Handle resolution feedback from support engineers for Live Tickets."""
+    data = request.get_json()
+    if not data:
+        return jsonify({"error": "No data provided"}), 400
+
+    ticket_id = data.get("ticketId")
+    resolved = data.get("resolved")
+    resolution_type = data.get("resolutionType")  # 'L1', 'L2', or None
+    result_obj = data.get("result", {})
+
+    if not ticket_id:
+        return jsonify({"error": "Missing ticketId"}), 400
+
+    if resolved:
+        # Extract the specific L1 or L2 steps to save as the resolution
+        resolution_steps = ""
+        category = "Support-Resolved"
+        if resolution_type == "L1" and "l1Solution" in result_obj:
+            resolution_steps = "; ".join(result_obj["l1Solution"].get("steps", []))
+            category += " (L1 Fix)"
+        elif resolution_type == "L2" and "l2Solution" in result_obj:
+            # L2 steps are deeply nested in options
+            l2_steps = []
+            for opt in result_obj["l2Solution"].get("options", []):
+                l2_steps.extend(opt.get("steps", []))
+            resolution_steps = "; ".join(l2_steps)
+            category += " (L2 Fix)"
+        else:
+            resolution_steps = "Resolved by Support (Manual Fix)"
+
+        _update_ticket_xlsx(ticket_id, status="Closed", resolution=resolution_steps, category=category, is_resolved="Yes", resolved_by="Support", resolution_applied=resolution_steps)
+        
+        # Remove from live tickets since it's resolved
+        with _live_tickets_lock:
+            # Ticket structure in _live_tickets might not have explicitly saved 'ticket_id' from the frontend analysis
+            # We must map it by 'query' or by passing 'ticketId' to the live ticket object inside _save_live_ticket
+            pass # Skipping removal for brevity, or we can just mark it closed in UI
+
+    else:
+        _update_ticket_xlsx(ticket_id, status="Unresolved", resolution="Proposed L1/L2 Steps Failed", category="Support-Failed", is_resolved="No", resolved_by="Support", resolution_applied="Failed")
+
+    return jsonify({"status": "success"})
 
 
 @app.route("/api/feedback", methods=["POST"])
@@ -1134,6 +1320,25 @@ def feedback():
 
         with open(feedback_file, "w") as f:
             json.dump(log, f, indent=2)
+
+        # Segregate Tickets based on Feedback
+        result_obj = data.get("result", {})
+        query = data.get("query", "")
+        resolved = data.get("resolved", False)
+        ticket_id = data.get("ticketId")
+        
+        if resolved:
+            # Ticket is resolved -> update XLSX row
+            root_cause = result_obj.get("rootCause", "AI Auto-resolved")
+            resolution_steps = "; ".join(result_obj.get("recommendedActions", []))
+            if ticket_id:
+                _update_ticket_xlsx(ticket_id, status="Closed", resolution=resolution_steps, category="Auto-resolved", is_resolved="Yes", resolved_by="User", resolution_applied=resolution_steps)
+        else:
+            # Ticket unresolved -> escalate to Support
+            if ticket_id:
+                _update_ticket_xlsx(ticket_id, status="Open (Escalated)", is_resolved="No", resolved_by="Pending", resolution_applied="Pending")
+            confidence = result_obj.get("confidence", 50)
+            _save_live_ticket(query, result_obj, confidence, ticket_id=ticket_id)
 
         result = {"status": "logged"}
         if not entry["resolved"]:

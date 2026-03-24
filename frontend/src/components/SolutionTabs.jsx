@@ -46,10 +46,12 @@ export default function SolutionTabs({ result, persona = "support", query = "", 
         setFeedbackState("submitting");
         try {
             await submitFeedback(
+                result.ticketId,
                 query,
                 resolved,
                 persona,
-                result.recommendedActions || []
+                result.recommendedActions || [],
+                result
             );
             setFeedbackState(resolved ? "yes" : "no");
         } catch {
@@ -174,20 +176,73 @@ export default function SolutionTabs({ result, persona = "support", query = "", 
                                 </div>
                             )}
 
-                            {/* SUPPORT: Contact section */}
+                            {/* SUPPORT: Resolution Console */}
                             {!isUser && (
-                                <div className="contact-us-section">
-                                    <div className="contact-us-title">For any additional support, reach out to:</div>
-                                    <div className="contact-us-items">
-                                        <div className="contact-us-item">
-                                            <IoCall className="contact-us-icon" />
-                                            <span>+1234567890</span>
+                                <div className="feedback-section support-resolution-console" style={{ marginTop: '2rem', borderTop: '1px solid #eee', paddingTop: '1.5rem' }}>
+                                    {feedbackState === null && (
+                                        <>
+                                            <div className="feedback-question"><strong>Support Console:</strong> Did this ticket get resolved?</div>
+                                            <div className="feedback-buttons">
+                                                <button
+                                                    className="feedback-btn feedback-yes"
+                                                    onClick={() => setFeedbackState("awaiting_resolution_type")}
+                                                >
+                                                    <IoCheckmarkCircle /> Yes, resolved
+                                                </button>
+                                                <button
+                                                    className="feedback-btn feedback-no"
+                                                    onClick={() => {
+                                                        import("../services/api").then(({ submitSupportResolution }) => {
+                                                            submitSupportResolution(result.ticketId, false, null, result);
+                                                            setFeedbackState("no");
+                                                        });
+                                                    }}
+                                                >
+                                                    <IoConstruct /> No, still unresolved
+                                                </button>
+                                            </div>
+                                        </>
+                                    )}
+                                    {feedbackState === "awaiting_resolution_type" && (
+                                        <div className="resolution-type-selector" style={{ background: '#f8f9fa', padding: '1rem', borderRadius: '8px' }}>
+                                            <div style={{ marginBottom: '1rem', fontWeight: '500' }}>Which steps successfully resolved the issue?</div>
+                                            <div className="feedback-buttons">
+                                                <button 
+                                                    className="tab-btn active" 
+                                                    onClick={() => {
+                                                        setFeedbackState("submitting");
+                                                        import("../services/api").then(({ submitSupportResolution }) => {
+                                                            submitSupportResolution(result.ticketId, true, "L1", result).then(() => setFeedbackState("resolved"));
+                                                        });
+                                                    }}>
+                                                    L1 Quick Fix
+                                                </button>
+                                                <button 
+                                                    className="tab-btn active" 
+                                                    onClick={() => {
+                                                        setFeedbackState("submitting");
+                                                        import("../services/api").then(({ submitSupportResolution }) => {
+                                                            submitSupportResolution(result.ticketId, true, "L2", result).then(() => setFeedbackState("resolved"));
+                                                        });
+                                                    }}>
+                                                    L2 Advanced
+                                                </button>
+                                            </div>
                                         </div>
-                                        <div className="contact-us-item">
-                                            <IoMail className="contact-us-icon" />
-                                            <span>mailid@support.org</span>
+                                    )}
+                                    {feedbackState === "submitting" && (
+                                        <div className="feedback-msg">Updating ticket records...</div>
+                                    )}
+                                    {feedbackState === "resolved" && (
+                                        <div className="feedback-msg feedback-msg-success">
+                                            ✓ Ticket closed and attached to source dataset!
                                         </div>
-                                    </div>
+                                    )}
+                                    {feedbackState === "no" && (
+                                        <div className="feedback-msg feedback-msg-escalate">
+                                            ⚠ Marked as Unresolved in records.
+                                        </div>
+                                    )}
                                 </div>
                             )}
                         </div>

@@ -664,6 +664,11 @@ Estimated Fix Time:
 Escalation Required:
 (Yes or No)
 
+Tags:
+- (Tag 1, e.g. Security)
+- (Tag 2, e.g. Outage)
+- (Up to 8 tags max)
+
 Recommended Actions:
 - (Basic user-facing step 1)
 - (Basic user-facing step 2)
@@ -724,6 +729,11 @@ Estimated Fix Time:
 
 Escalation Required:
 (Yes or No logically)
+
+Tags:
+- (Tag 1, e.g. Security)
+- (Tag 2, e.g. Outage)
+- (Up to 8 tags max)
 
 Recommended Actions:
 - (Basic user-facing step 1)

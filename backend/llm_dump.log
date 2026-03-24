@@ -1,0 +1,8 @@
+
+============================================================
+Error calling LLM: HTTPSConnection(host='c5-ai-dataquality-foundary.services.ai.azure.com', port=443): Failed to resolve 'c5-ai-dataquality-foundary.services.ai.azure.com' ([Errno 8] nodename nor servname provided, or not known)
+============================================================
+
+============================================================
+Error calling LLM: HTTPSConnection(host='c5-ai-dataquality-foundary.services.ai.azure.com', port=443): Failed to resolve 'c5-ai-dataquality-foundary.services.ai.azure.com' ([Errno 8] nodename nor servname provided, or not known)
+============================================================

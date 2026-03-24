@@ -106,10 +106,14 @@ function App() {
     setAnalysisError(null);
 
     try {
-      const result = await analyzeIncident(ticket.query, persona);
+      const result = await analyzeIncident(ticket.query, persona, ticket.ticketId);
       if (result.error) {
         setAnalysisError(result.error);
       } else {
+        // Enforce the original live ticket's backend ID
+        if (ticket.ticketId) {
+            result.ticketId = ticket.ticketId;
+        }
         setAnalysisResult(result);
       }
     } catch (err) {

@@ -5,10 +5,10 @@ export default function LiveTickets({ onTicketClick }) {
     const [tickets, setTickets] = useState([]);
     const [loading, setLoading] = useState(true);
 
-    // Poll every 10 seconds
+    // Poll every 3 seconds for near-instant updates
     useEffect(() => {
         fetchTickets();
-        const interval = setInterval(fetchTickets, 10000);
+        const interval = setInterval(fetchTickets, 3000);
         return () => clearInterval(interval);
     }, []);
 

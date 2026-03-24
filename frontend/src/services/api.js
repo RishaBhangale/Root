@@ -4,11 +4,14 @@ const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
  * Analyze an incident description.
  * POST /api/analyze
  */
-export async function analyzeIncident(description, role = "support") {
+export async function analyzeIncident(description, role = "support", ticketId = null) {
+    const payload = { description, role };
+    if (ticketId) payload.ticketId = ticketId;
+
     const response = await fetch(`${API_BASE}/analyze`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ description, role }),
+        body: JSON.stringify(payload),
     });
 
     if (!response.ok) {
@@ -85,15 +88,17 @@ export async function uploadSource(file) {
  * Submit feedback on whether the solution helped.
  * POST /api/feedback
  */
-export async function submitFeedback(query, resolved, role, stepsShown = []) {
+export async function submitFeedback(ticketId, query, resolved, role, stepsShown = [], result = null) {
     const response = await fetch(`${API_BASE}/feedback`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+            ticketId,
             query,
             resolved,
             role,
             steps_shown: stepsShown,
+            result: result
         }),
     });
 
@@ -113,6 +118,29 @@ export async function getLiveTickets() {
 
     if (!response.ok) {
         throw new Error(`Failed to fetch live tickets: ${response.statusText}`);
+    }
+
+    return response.json();
+}
+
+/**
+ * Submit feedback from a support engineer (L1/L2 selection).
+ * POST /api/support-resolve
+ */
+export async function submitSupportResolution(ticketId, resolved, resolutionType, result = null) {
+    const response = await fetch(`${API_BASE}/support-resolve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            ticketId,
+            resolved,
+            resolutionType,
+            result
+        }),
+    });
+
+    if (!response.ok) {
+        throw new Error(`Support resolution submission failed: ${response.statusText}`);
     }
 
     return response.json();
